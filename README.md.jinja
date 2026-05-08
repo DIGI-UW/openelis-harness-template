@@ -1,0 +1,18 @@
+# OpenELIS {{ context_name }} Test Harness
+
+QA/dev harness for validating `{{ distro_repository }}`.
+
+The harness is paired with a distro through `distro.lock.yml`, but the distro
+does not depend on this repository.
+
+## Quickstart
+
+```bash
+./scripts/validate-compose.sh
+cd tests/playwright
+npm ci
+npx playwright test --config=playwright.config.ts --list
+```
+
+Override `DISTRO_REPO=/abs/path/to/distro` for active local distro development,
+or edit `distro.lock.yml` to validate a different pinned distro ref.
