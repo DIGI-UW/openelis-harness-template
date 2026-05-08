@@ -1,0 +1,104 @@
+{% raw %}
+name: Analyzer Validation
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      distro_ref:
+        description: "Distro ref to validate against (branch, tag, or SHA)"
+        required: false
+        default: ""
+      oe_ref:
+        description: "OE2 ref to checkout for seed scripts (branch, tag, or SHA)"
+        required: false
+        default: "develop"
+      bridge_ref:
+        description: "Bridge ref to checkout for seed scripts (branch, tag, or SHA)"
+        required: false
+        default: "develop"
+
+env:
+  COMPOSE_FILES: -f distro/docker-compose.yml -f compose.dev.yaml -f compose.validate.yaml
+
+jobs:
+  analyzer-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OE_REPO: ${{ github.workspace }}/OpenELIS-Global-2
+      BRIDGE_REPO: ${{ github.workspace }}/openelis-analyzer-bridge
+      DISTRO_REPO: ${{ github.workspace }}/distro
+      HARNESS_DEMO_CONTEXT: ${{ github.workspace }}/tests/playwright
+      HARNESS_TEST_RESULTS_DIR: ${{ github.workspace }}/test-results
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+
+      - name: Resolve distro ref
+        id: distro_ref
+        run: |
+          set -euo pipefail
+          ref="${{ inputs.distro_ref || '' }}"
+          if [ -z "$ref" ]; then
+            ref="$(sed -nE 's/^[[:space:]]*ref:[[:space:]]*["'\'']?([^"'\''#]+)["'\'']?[[:space:]]*(#.*)?$/\1/p' distro.lock.yml | head -n1 | sed -E 's/[[:space:]]+$//')"
+          fi
+          echo "value=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout distro
+        uses: actions/checkout@v4
+        with:
+          repository: {% endraw %}{{ distro_repository }}{% raw %}
+          ref: ${{ steps.distro_ref.outputs.value }}
+          path: distro
+
+      - name: Checkout OE2
+        uses: actions/checkout@v4
+        with:
+          repository: DIGI-UW/OpenELIS-Global-2
+          ref: ${{ inputs.oe_ref || 'develop' }}
+          path: OpenELIS-Global-2
+          submodules: recursive
+
+      - name: Checkout bridge
+        uses: actions/checkout@v4
+        with:
+          repository: DIGI-UW/openelis-analyzer-bridge
+          ref: ${{ inputs.bridge_ref || 'develop' }}
+          path: openelis-analyzer-bridge
+
+      - name: Bring up stack via restart-stack.sh
+        run: ./scripts/restart-stack.sh --clean --seed-harness
+
+      - name: Run reusable harness tests
+        run: |
+          set -euo pipefail
+          COMPOSE_PROFILES=demo docker compose ${{ env.COMPOSE_FILES }} run --rm demo-tests \
+            npx playwright test \
+            --project=harness-foundational \
+            --config=playwright.config.ts \
+            --workers=1
+
+      - name: Collect service logs
+        if: always()
+        run: |
+          mkdir -p test-artifacts
+          docker compose ${{ env.COMPOSE_FILES }} logs openelisglobal-webapp > test-artifacts/openelisglobal-webapp.log || true
+          docker compose ${{ env.COMPOSE_FILES }} logs openelis-analyzer-bridge > test-artifacts/openelis-analyzer-bridge.log || true
+          docker compose ${{ env.COMPOSE_FILES }} logs analyzer-mock > test-artifacts/analyzer-mock.log || true
+          docker compose ${{ env.COMPOSE_FILES }} ps > test-artifacts/compose-ps.txt || true
+
+      - name: Upload Playwright artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analyzer-validation-artifacts
+          path: |
+            test-results
+            test-artifacts
+          if-no-files-found: warn
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose ${{ env.COMPOSE_FILES }} down -v
+{% endraw %}

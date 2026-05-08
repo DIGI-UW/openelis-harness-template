@@ -1,0 +1,5 @@
+repository: {{ distro_repository }}
+ref: {{ distro_ref }}
+commit_sha:
+compose_file: docker-compose.yml
+tarball_url_template: https://github.com/{repository}/archive/{ref}.tar.gz

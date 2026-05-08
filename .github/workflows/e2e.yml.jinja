@@ -1,0 +1,72 @@
+{% raw %}
+name: E2E (against distro candidate)
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro_ref:
+        description: "Distro ref to validate (tag or commit SHA on main)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 4 * * *"
+
+env:
+  DISTRO_REPO: {% endraw %}{{ distro_repository }}{% raw %}
+  DISTRO_REF: ${{ inputs.distro_ref || '' }}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@v4
+
+      - name: Download distro candidate
+        run: |
+          set -euo pipefail
+          if [ -z "${DISTRO_REF}" ]; then
+            DISTRO_REF="$(sed -nE 's/^[[:space:]]*ref:[[:space:]]*["'\'']?([^"'\''#]+)["'\'']?[[:space:]]*(#.*)?$/\1/p' distro.lock.yml | head -n1 | sed -E 's/[[:space:]]+$//')"
+            echo "DISTRO_REF=${DISTRO_REF}" >> "$GITHUB_ENV"
+          fi
+          mkdir -p distro
+          curl -sSfL "https://github.com/${DISTRO_REPO}/archive/${DISTRO_REF}.tar.gz" \
+            | tar xz -C distro --strip-components=1
+
+      - name: Start stack
+        run: docker compose -f distro/docker-compose.yml -f compose.validate.yaml up -d
+
+      - name: Run reusable harness tests
+        run: |
+          set -euo pipefail
+          COMPOSE_PROFILES=demo docker compose \
+            -f distro/docker-compose.yml \
+            -f compose.validate.yaml \
+            run --rm demo-tests \
+            npx playwright test \
+            --project=harness-foundational \
+            --config=playwright.config.ts \
+            --workers=1
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          mkdir -p test-artifacts
+          docker compose -f distro/docker-compose.yml -f compose.validate.yaml logs > test-artifacts/all-services.log || true
+          docker compose -f distro/docker-compose.yml -f compose.validate.yaml ps > test-artifacts/compose-ps.txt || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ env.DISTRO_REF }}
+          path: |
+            test-results
+            test-artifacts
+          if-no-files-found: warn
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f distro/docker-compose.yml -f compose.validate.yaml down -v
+{% endraw %}
